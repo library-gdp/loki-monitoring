@@ -1,0 +1,87 @@
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  loki:
+    image: local/loki-with-probe:3.7.11
+    pull_policy: never
+    build: ./loki
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    logging: *logging
+    restart: unless-stopped
+    stop_grace_period: 1m
+    networks: [app-services]
+    volumes:
+      - ./loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    healthcheck:
+      test: ["CMD", "/bin/busybox", "wget", "-qO", "/dev/null", "http://127.0.0.1:3100/ready"]
+      interval: 10s
+      timeout: 5s
+      start_period: 40s
+      retries: 5
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    logging: *logging
+    restart: unless-stopped
+    networks: [app-services]
+    # 빈 파일이 Grafana 기본 비밀번호로 대체되는 것을 방지한다.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        for file in /run/secrets/grafana_admin_password /run/secrets/grafana_secret_key; do
+          grep -q '[^[:space:]]' "$$file" || { echo "Missing or empty: $$file" >&2; exit 1; }
+        done
+        exec /run.sh
+    environment:
+      GF_SERVER_DOMAIN: ${PUBLIC_HOST:?PUBLIC_HOST is required}
+      GF_SERVER_ROOT_URL: https://${PUBLIC_HOST}${HTTPS_PORT:+:${HTTPS_PORT}}/
+      GF_SERVER_ENFORCE_DOMAIN: "true"
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER is required}
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SECURITY_SECRET_KEY__FILE: /run/secrets/grafana_secret_key
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana-dashboards/shared-logs.json
+    secrets: [grafana_admin_password, grafana_secret_key]
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/dashboards:/var/lib/grafana-dashboards:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -qO- --header="Host: $$GF_SERVER_DOMAIN" http://127.0.0.1:3000/api/health
+          | grep -Eq '"database"[[:space:]]*:[[:space:]]*"ok"'
+      interval: 10s
+      timeout: 5s
+      start_period: 40s
+      retries: 5
+
+networks:
+  app-services:
+    external: true
+
+volumes:
+  loki-data:
+  grafana-data:
+
+secrets:
+  grafana_admin_password:
+    file: ./secrets/grafana_admin_password
+  grafana_secret_key:
+    file: ./secrets/grafana_secret_key

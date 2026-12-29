@@ -1,0 +1,404 @@
+{
+  "uid": "shared-logs",
+  "title": "공용 로그 모니터링",
+  "tags": [
+    "logs",
+    "loki"
+  ],
+  "schemaVersion": 41,
+  "timezone": "browser",
+  "editable": false,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "5s",
+  "timepicker": {
+    "refresh_intervals": [
+      "5s",
+      "10s",
+      "30s",
+      "1m",
+      "5m",
+      "15m"
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "environment",
+        "label": "environment",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "shared-loki"
+        },
+        "query": {
+          "type": 1,
+          "label": "environment",
+          "stream": "",
+          "refId": "LokiVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      },
+      {
+        "name": "project",
+        "label": "project",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "shared-loki"
+        },
+        "query": {
+          "type": 1,
+          "label": "project",
+          "stream": "{environment=~\"$environment\"}",
+          "refId": "LokiVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      },
+      {
+        "name": "service_name",
+        "label": "service_name",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "shared-loki"
+        },
+        "query": {
+          "type": 1,
+          "label": "service_name",
+          "stream": "{environment=~\"$environment\", project=~\"$project\"}",
+          "refId": "LokiVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      },
+      {
+        "name": "host",
+        "label": "host",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "shared-loki"
+        },
+        "query": {
+          "type": 1,
+          "label": "host",
+          "stream": "{environment=~\"$environment\", project=~\"$project\", service_name=~\"$service_name\"}",
+          "refId": "LokiVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      },
+      {
+        "name": "search",
+        "type": "textbox",
+        "label": "본문 검색",
+        "description": "대소문자를 구분합니다. 비우면 전체 로그를 표시합니다.",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "전체 로그 건수",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 7
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "shared-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "shared-loki"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({environment=~\"$environment\", project=~\"$project\", service_name=~\"$service_name\", host=~\"$host\"} |= `$search` [$__range])) or vector(0)",
+          "queryType": "instant",
+          "legendFormat": "로그"
+        }
+      ],
+      "description": "선택한 시간 범위와 필터에 일치하는 로그 수입니다.",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "unit": "locale",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "시간대별 로그 추이",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 18,
+        "h": 7
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "shared-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "shared-loki"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({environment=~\"$environment\", project=~\"$project\", service_name=~\"$service_name\", host=~\"$host\"} |= `$search` [$__interval])) or vector(0)",
+          "queryType": "range",
+          "legendFormat": "구간별 로그"
+        }
+      ],
+      "interval": "10s",
+      "maxDataPoints": 120,
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "decimals": 0,
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 75,
+            "lineWidth": 0,
+            "barAlignment": -1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "프로젝트별 로그 건수",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "shared-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "shared-loki"
+          },
+          "editorMode": "code",
+          "expr": "sort_desc(sum by (project) (count_over_time({environment=~\"$environment\", project=~\"$project\", service_name=~\"$service_name\", host=~\"$host\"} |= `$search` [$__range])))",
+          "queryType": "instant",
+          "legendFormat": "{{project}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "decimals": 0,
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "reduceOptions": {
+          "calcs": [],
+          "fields": "",
+          "values": true
+        },
+        "maxVizHeight": 46,
+        "sizing": "manual",
+        "minVizHeight": 30,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 16
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "서비스별 로그 건수 · 프로젝트 / 서비스",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 12,
+        "y": 7,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "shared-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "shared-loki"
+          },
+          "editorMode": "code",
+          "expr": "sort_desc(sum by (project, service_name) (count_over_time({environment=~\"$environment\", project=~\"$project\", service_name=~\"$service_name\", host=~\"$host\"} |= `$search` [$__range])))",
+          "queryType": "instant",
+          "legendFormat": "{{project}} / {{service_name}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "decimals": 0,
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          },
+          "displayName": "${__data.fields.project} / ${__data.fields.service_name}"
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "reduceOptions": {
+          "calcs": [],
+          "fields": "",
+          "values": true
+        },
+        "maxVizHeight": 46,
+        "sizing": "manual",
+        "minVizHeight": 30,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 16
+        }
+      }
+    },
+    {
+      "id": 5,
+      "title": "실시간 로그",
+      "type": "logs",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 15
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "shared-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "shared-loki"
+          },
+          "editorMode": "code",
+          "expr": "{environment=~\"$environment\", project=~\"$project\", service_name=~\"$service_name\", host=~\"$host\"} |= `$search`",
+          "queryType": "range",
+          "legendFormat": ""
+        }
+      ],
+      "description": "본문 검색으로 로그를 좁힙니다. 기본 5초 간격으로 최근 1,000줄을 갱신합니다.",
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "wrapLogMessage": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending",
+        "dedupStrategy": "none"
+      }
+    }
+  ]
+}
