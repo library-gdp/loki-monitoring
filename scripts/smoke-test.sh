@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PUSH_PASSWORD_FILE을 지정하면 외부 프록시를 통한 HTTPS 요청도 검사한다.
+# LOKI_PUSH_URL과 PUSH_PASSWORD_FILE을 지정하면 외부 수집 경로도 검사한다.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
@@ -7,15 +7,21 @@ umask 077
 fail() { echo "FAIL: $*" >&2; exit 1; }
 mode=${1:-}
 [[ $# -le 1 && ( -z "$mode" || "$mode" == --recreate ) ]] || fail 'Usage: scripts/smoke-test.sh [--recreate]'
-for cmd in docker jq; do
+for cmd in docker jq curl; do
   command -v "$cmd" >/dev/null || fail "Missing: $cmd"
 done
 docker compose config --quiet
 config=$(docker compose config --format json)
-jq -e '(.services | keys) == ["grafana", "loki"] and
+grafana_port=16998
+grafana="http://localhost:$grafana_port"
+jq -e --arg grafana "$grafana" --arg port "$grafana_port" '(.services | keys) == ["grafana", "loki"] and
   .networks["app-services"].external and .networks["app-services"].name == "app-services" and
-  all(.services[]; (.ports | length) == 0 and (.networks | has("app-services")))' \
-  <<<"$config" >/dev/null || fail 'Expected Grafana and Loki on external app-services without published ports'
+  all(.services[]; .networks | has("app-services")) and
+  (.services.loki.ports | length) == 0 and
+  .services.grafana.environment.GF_SERVER_ROOT_URL == ($grafana + "/") and
+  (.services.grafana.ports | length == 1 and
+    (.[0] | .host_ip == "127.0.0.1" and .published == $port and .target == 3000 and .protocol == "tcp"))' \
+  <<<"$config" >/dev/null || fail "Expected app-services with only Grafana published on 127.0.0.1:$grafana_port"
 
 healthy() {
   local service id
@@ -25,6 +31,9 @@ healthy() {
       (.NetworkSettings.Networks | has("app-services"))' >/dev/null ||
       fail "$service is not healthy on app-services"
   done
+  [[ $(docker compose port grafana 3000) == "127.0.0.1:$grafana_port" ]] || fail 'Grafana loopback binding'
+  curl -q --noproxy '*' -fsS --max-time 10 "$grafana/api/health" | jq -e '.database == "ok"' >/dev/null ||
+    fail "Cannot reach Grafana at $grafana"
   docker compose exec -T grafana wget -qO /dev/null http://loki:3100/ready ||
     fail 'Grafana cannot reach Loki'
 }
@@ -42,26 +51,25 @@ recreate() {
 }
 
 healthy
-echo 'PASS  Compose, health checks and Grafana → Loki on app-services'
+echo "PASS  $grafana → Grafana → Loki on app-services"
 
 if [[ -z "${PUSH_PASSWORD_FILE:-}" ]]; then
   if [[ "$mode" == --recreate ]]; then recreate; fi
-  echo 'SKIP  External HTTPS checks (set PUSH_PASSWORD_FILE to enable)'
+  echo 'SKIP  External HTTPS checks (set LOKI_PUSH_URL and PUSH_PASSWORD_FILE to enable)'
   exit 0
 fi
-for cmd in curl openssl; do
-  command -v "$cmd" >/dev/null || fail "Missing: $cmd"
-done
+command -v openssl >/dev/null || fail 'Missing: openssl'
+[[ ${LOKI_PUSH_URL:-} =~ ^https://[^/@?#]+/loki/api/v1/push$ ]] || fail 'Expected LOKI_PUSH_URL=https://host[:port]/loki/api/v1/push'
+push=/loki/api/v1/push
+proxy=${LOKI_PUSH_URL%"$push"}
 tmp=$(mktemp -d)
 trap 'rm -r "$tmp"' EXIT
-base=$(jq -er '.services.grafana.environment.GF_SERVER_ROOT_URL | rtrimstr("/")' <<<"$config")
 admin=$(jq -er '.services.grafana.environment.GF_SECURITY_ADMIN_USER' <<<"$config")
 admin_file=${GRAFANA_PASSWORD_FILE:-secrets/grafana_admin_password}
 writer=${PUSH_USER:-log-writer}
 writer_file=$PUSH_PASSWORD_FILE
 [[ -s "$admin_file" && -s "$writer_file" ]] || fail 'Missing password files'
-[[ "$base" == https://* ]] || fail 'Expected HTTPS'
-http=(curl -q --proto '=https' --show-error --silent --max-time 30)
+http=(curl -q --proto '=http,https' --noproxy localhost --show-error --silent --max-time 30)
 if [[ -n "${SMOKE_CA_FILE:-}" ]]; then
   http+=(--cacert "$SMOKE_CA_FILE")
 fi
@@ -75,42 +83,42 @@ fi
 push_auth=(-H "@$tmp/authorization")
 session=(-b "$tmp/cookies")
 json=(-H 'Content-Type: application/json')
-push=/loki/api/v1/push
-ds=/api/datasources/proxy/uid/shared-loki
+ds=$grafana/api/datasources/proxy/uid/shared-loki
 
 request() {
-  local expected=$1 method=$2 path=$3 status
+  local expected=$1 method=$2 url=$3 status
   shift 3
-  status=$("${http[@]}" -o "$tmp/body" -w '%{http_code}' -X "$method" "$base$path" "$@") ||
-    fail "Could not reach $method $path"
-  [[ " $expected " == *" $status "* ]] || fail "$method $path expected $expected, got $status"
+  status=$("${http[@]}" -o "$tmp/body" -w '%{http_code}' -X "$method" "$url" "$@") ||
+    fail "Could not reach $method $url"
+  [[ " $expected " == *" $status "* ]] || fail "$method $url expected $expected, got $status"
 }
 
 denied='401 403 404 405'
-request "$denied" POST "$push" -d '{}'
-request "$denied" POST "$push" -u "$writer:wrong-password" -d '{}'
-request "$denied" GET "$push" "${push_auth[@]}"
-request "$denied" GET /loki/api/v1/query_range "${push_auth[@]}"
-request "$denied" GET /loki/api/v1/labels "${push_auth[@]}"
-request "$denied" POST /loki/api/v1/delete "${push_auth[@]}" -d '{}'
-request "$denied" DELETE /loki/api/v1/delete "${push_auth[@]}"
-request "$denied" GET "$ds/loki/api/v1/labels" "${push_auth[@]}"
-request 401 GET /api/user
+request "$denied" POST "$LOKI_PUSH_URL" -d '{}'
+request "$denied" POST "$LOKI_PUSH_URL" -u "$writer:wrong-password" -d '{}'
+request "$denied" GET "$LOKI_PUSH_URL" "${push_auth[@]}"
+request "$denied" GET "$proxy/loki/api/v1/query_range" "${push_auth[@]}"
+request "$denied" GET "$proxy/loki/api/v1/labels" "${push_auth[@]}"
+request "$denied" POST "$proxy/loki/api/v1/delete" "${push_auth[@]}" -d '{}'
+request "$denied" DELETE "$proxy/loki/api/v1/delete" "${push_auth[@]}"
+request "$denied" GET "$proxy/api/datasources/proxy/uid/shared-loki/loki/api/v1/labels" "${push_auth[@]}"
+request "$denied" GET "$proxy/login"
+request 401 GET "$grafana/api/user"
 echo 'PASS  Anonymous, invalid and out-of-scope requests denied'
 
 jq -n --arg user "$admin" --rawfile password "$admin_file" \
   '{user:$user,password:($password|rtrimstr("\n"))}' |
-  request 200 POST /login "${json[@]}" -c "$tmp/cookies" --data-binary @-
-request 200 GET /api/datasources/uid/shared-loki "${session[@]}"
+  request 200 POST "$grafana/login" "${json[@]}" -c "$tmp/cookies" --data-binary @-
+request 200 GET "$grafana/api/datasources/uid/shared-loki" "${session[@]}"
 jq -e '.type=="loki" and .access=="proxy" and .url=="http://loki:3100" and .isDefault' "$tmp/body" >/dev/null || fail 'Data source'
-request 200 GET /api/datasources/uid/shared-loki/health "${session[@]}"
+request 200 GET "$grafana/api/datasources/uid/shared-loki/health" "${session[@]}"
 jq -e '.status=="OK"' "$tmp/body" >/dev/null || fail 'Loki data source health'
-request 200 GET /api/dashboards/uid/shared-logs "${session[@]}"
+request 200 GET "$grafana/api/dashboards/uid/shared-logs" "${session[@]}"
 jq -e '.meta.provisioned and (.dashboard.panels|length==5) and
   ([.dashboard.panels[]|select(.type=="bargauge" and .options.reduceOptions.values)]|length==2) and
   ([.dashboard.templating.list[]|select(.includeAll)|.name]==["environment","project","service_name","host"])' \
   "$tmp/body" >/dev/null || fail 'Dashboard'
-request "$denied" POST "$push" "${session[@]}" -d '{}'
+request "$denied" POST "$grafana$push" "${session[@]}" -d '{}'
 request "$denied" POST "$ds$push" "${session[@]}" -d '{}'
 request "$denied" POST "$ds/loki/api/v1/delete" "${session[@]}" -d '{}'
 echo 'PASS  Grafana login, provisioning and read-only access'
@@ -128,10 +136,10 @@ jq -nc --arg ts "${now}000000000" --arg marker "$marker" '
   ]}' > "$tmp/batch"
 for invalid in 'del(.host)' 'del(.service_name)' '.requestId="invalid"'; do
   jq "del(.streams[1]) | .streams[0].stream |= ($invalid)" "$tmp/batch" |
-    request 400 POST "$push" "${push_auth[@]}" "${json[@]}" --data-binary @-
+    request 400 POST "$LOKI_PUSH_URL" "${push_auth[@]}" "${json[@]}" --data-binary @-
 done
 echo 'PASS  Missing and extra index labels rejected'
-request 204 POST "$push" "${push_auth[@]}" "${json[@]}" --data-binary "@$tmp/batch"
+request 204 POST "$LOKI_PUSH_URL" "${push_auth[@]}" "${json[@]}" --data-binary "@$tmp/batch"
 echo "PASS  Ingested JSON and plain text ($marker)"
 
 check_logs() {
@@ -170,7 +178,7 @@ check_logs
 if [[ "$mode" == --recreate ]]; then
   recreate
   # 새로 로그인하거나 로그를 다시 보내지 않고 기존 상태를 검증한다.
-  request 200 GET /api/user "${session[@]}"
+  request 200 GET "$grafana/api/user" "${session[@]}"
   check_logs
   echo 'PASS  Grafana session and Loki data persisted'
 fi

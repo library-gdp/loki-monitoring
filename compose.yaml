@@ -29,6 +29,9 @@ services:
     logging: *logging
     restart: unless-stopped
     networks: [app-services]
+    # SSH 터널의 목적지로 사용할 서버 루프백에만 게시한다.
+    ports:
+      - "127.0.0.1:16998:3000"
     # 빈 파일이 Grafana 기본 비밀번호로 대체되는 것을 방지한다.
     entrypoint:
       - /bin/sh
@@ -39,8 +42,8 @@ services:
         done
         exec /run.sh
     environment:
-      GF_SERVER_DOMAIN: ${PUBLIC_HOST:?PUBLIC_HOST is required}
-      GF_SERVER_ROOT_URL: https://${PUBLIC_HOST}${HTTPS_PORT:+:${HTTPS_PORT}}/
+      GF_SERVER_DOMAIN: localhost
+      GF_SERVER_ROOT_URL: http://localhost:16998/
       GF_SERVER_ENFORCE_DOMAIN: "true"
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER is required}
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password

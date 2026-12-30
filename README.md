@@ -6,9 +6,9 @@
 
 ## 시작하기
 
-Compose는 **Grafana와 Loki 두 서비스**를 외부 Docker 네트워크 `app-services`에 연결합니다. 호스트에는 포트를 게시하지 않습니다. 같은 네트워크의 외부 프록시에서 HTTPS와 로그 전송 인증을 설정하세요.
+Compose는 **Grafana와 Loki 두 서비스**를 외부 Docker 네트워크 `app-services`에 연결합니다. Grafana는 서버의 `127.0.0.1:16998`에만 포트를 게시하고, Loki는 호스트에 포트를 게시하지 않습니다. 사용자는 SSH 터널로 Grafana에 접속하고, 앱 서버는 외부 프록시에 HTTPS로 로그를 전송합니다.
 
-Docker Engine, Compose 플러그인(`docker compose up --wait` 지원), Bash, OpenSSL, jq가 필요합니다. 처음 설치할 때 저장소 루트에서 실행합니다.
+Docker Engine, Compose 플러그인(`docker compose up --wait` 지원), Bash, OpenSSL, curl, jq가 필요합니다. 처음 설치할 때 중앙 서버의 저장소 루트에서 실행합니다.
 
 ```sh
 docker network inspect app-services
@@ -18,7 +18,7 @@ docker network inspect app-services
 cp .env.example .env
 ```
 
-`.env`에서 `PUBLIC_HOST`를 실제 도메인으로 바꾸고 `GRAFANA_ADMIN_USER`를 확인합니다. HTTPS 포트가 443과 다를 때만 `HTTPS_PORT`를 지정합니다. 파일을 저장한 뒤 다음 명령을 실행하세요.
+`.env`에서 `GRAFANA_ADMIN_USER`를 확인한 뒤 다음 명령을 실행하세요.
 
 ```sh
 ./scripts/init-secrets.sh
@@ -28,40 +28,46 @@ docker compose ps
 ./scripts/smoke-test.sh
 ```
 
-기존 설치에서는 `.env`와 `secrets/`를 유지하고 `PUBLIC_HOST`와 `HTTPS_PORT`를 외부 주소에 맞춥니다. 이전 Compose의 프록시 컨테이너가 남아 있다면 `docker compose ps -a`로 확인하고, 전환할 때 한 번만 `docker compose up -d --build --remove-orphans --wait --wait-timeout 180`을 사용합니다. 이 옵션은 같은 프로젝트에서 더 이상 정의하지 않는 컨테이너를 모두 제거합니다.
-
-외부 프록시를 설정한 뒤 `https://logs.example.org/`처럼 지정한 주소로 접속합니다. 관리자 계정은 `GRAFANA_ADMIN_USER`에 지정한 이름(예시 `monitor-admin`)이고 초기 비밀번호는 `secrets/grafana_admin_password`에 있습니다. 로그인 후 홈 또는 **Dashboards → Monitoring → 공용 로그 모니터링**에서 로그를 확인합니다.
+기존 설치에서는 `.env`와 `secrets/`를 유지합니다. 이전 버전의 `PUBLIC_HOST`와 `HTTPS_PORT`는 더 이상 사용하지 않습니다. 외부 프록시에서 Grafana로 전달하던 규칙을 제거하고 중앙 서버에서 `docker compose up -d --wait grafana`로 포트 설정을 적용하세요.
 
 중지할 때는 `docker compose down`을 사용합니다. 외부 네트워크는 유지됩니다. **`down -v`는 로그와 Grafana DB가 든 볼륨까지 삭제합니다.**
+
+## SSH 터널로 Grafana 접속
+
+**내 PC**에서 `user@server`를 중앙 서버의 SSH 계정과 주소로 바꿔 실행합니다. 터널을 사용하는 동안 터미널을 열어 두세요.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:16998:127.0.0.1:16998 user@server
+```
+
+브라우저에서 [http://localhost:16998](http://localhost:16998)을 엽니다. 관리자 계정은 `GRAFANA_ADMIN_USER`에 지정한 이름(예시 `monitor-admin`)이고 초기 비밀번호는 중앙 서버의 `secrets/grafana_admin_password`에 있습니다. 로그인 후 홈 또는 **Dashboards → Monitoring → 공용 로그 모니터링**에서 로그를 확인합니다.
 
 ## 외부 프록시 연결
 
 ```mermaid
 flowchart LR
     A["앱 서버들 · 외부 Alloy"] -->|"HTTPS · Basic 인증 · POST push"| P
-    U["조직 사용자"] -->|"HTTPS · 로그인"| P
+    U["내 PC · localhost:16998"] -->|"SSH 터널"| H["서버 · 127.0.0.1:16998"]
     subgraph N["Docker 네트워크 · app-services"]
         P["외부 프록시"]
         subgraph M["이 저장소의 Compose"]
             G["Grafana · 3000"] -->|"로그 조회"| L["Loki · 3100"]
         end
         P -->|"수집 전용"| L
-        P -->|"화면 및 API"| G
     end
+    H --> G
     L --> D[("loki-data")]
     G --> F[("grafana-data")]
 ```
 
-외부 프록시를 `app-services`에 연결하고 같은 HTTPS 도메인에서 아래 순서로 라우팅합니다. 인증서와 수집 계정은 외부 프록시에서 관리합니다. [컨테이너를 교체하면 IP가 바뀔 수 있으므로](https://docs.docker.com/compose/how-tos/networking/#updating-containers-on-the-network) 프록시가 Docker DNS에서 `grafana`와 `loki`의 주소를 다시 조회하도록 설정하세요.
+외부 프록시를 `app-services`에 연결하고 로그 수집 전용 HTTPS 주소를 설정합니다. 인증서와 수집 계정은 외부 프록시에서 관리합니다. [컨테이너를 교체하면 IP가 바뀔 수 있으므로](https://docs.docker.com/compose/how-tos/networking/#updating-containers-on-the-network) 프록시가 Docker DNS에서 `loki`의 주소를 다시 조회하도록 설정하세요.
 
 | 요청 | 대상 및 처리 |
 |---|---|
 | `POST /loki/api/v1/push` | 수집 전용 Basic 인증을 확인하고 `http://loki:3100/loki/api/v1/push`로 전달합니다. `Content-Type`과 `Content-Encoding`을 유지하고 인증 정보, 쿠키, 테넌트 헤더를 제거합니다. |
-| 나머지 `/loki/` 요청 | 다른 메서드, 조회 및 관리 API를 차단합니다. |
-| `/api/datasources/proxy/` 하위 | Grafana에서 필요한 Loki 조회 경로만 `http://grafana:3000`으로 전달합니다. 수집 및 삭제 경로는 차단합니다. |
-| 그 외 요청 | `http://grafana:3000`으로 전달합니다. 원래 `Host`와 `X-Forwarded-Proto: https`를 보내고 Grafana Live용 WebSocket 업그레이드를 지원합니다. |
+| 그 외 요청 | 다른 메서드, Loki 조회 및 관리 API, Grafana 화면과 API를 모두 차단합니다. |
 
-Grafana의 기본 데이터 소스 `shared-loki`는 `http://loki:3100`에 직접 연결합니다. **Loki에 접근할 수 있는 컨테이너는 외부 프록시의 인증 없이 로그를 읽고 쓸 수 있습니다.** Loki는 [단일 테넌트 구성](https://grafana.com/docs/loki/latest/operations/authentication/)(`auth_enabled: false`)이므로 `app-services`에 연결된 서비스를 확인하세요. Grafana 데이터 소스를 통한 쓰기 차단도 외부 프록시에서 설정해야 합니다.
+Grafana의 기본 데이터 소스 `shared-loki`는 `http://loki:3100`에 직접 연결합니다. **루프백 바인딩은 같은 Docker 네트워크 안의 접근을 제한하지 않습니다.** `app-services`에 연결된 컨테이너는 `grafana:3000`에 접속할 수 있고, [단일 테넌트 구성](https://grafana.com/docs/loki/latest/operations/authentication/)(`auth_enabled: false`)인 Loki에 인증 없이 로그를 읽고 쓸 수 있습니다. 이 네트워크에 연결된 서비스를 확인하세요.
 
 Grafana는 익명 조회, 공개 가입, Basic 인증을 끕니다. 조회자는 **Viewer** 계정으로 초대합니다. 프로젝트 필터로 접근 권한을 제한할 수 없으므로 조회자는 모든 프로젝트의 로그를 볼 수 있고 수집 계정은 다른 프로젝트명으로도 전송할 수 있습니다.
 
@@ -69,19 +75,11 @@ Grafana는 익명 조회, 공개 가입, Basic 인증을 끕니다. 조회자는
 
 ### 중앙 서버의 `.env`
 
-저장소 루트의 [`.env.example`](.env.example)을 `.env`로 복사한 뒤 배포 환경에 맞게 수정하세요. 다음은 `https://logs.example.org/`에서 Grafana를 제공하는 예입니다.
+저장소 루트의 [`.env.example`](.env.example)을 `.env`로 복사하고 Grafana DB를 처음 만들 때 생성할 관리자 로그인 이름을 지정하세요. 기존 계정명은 이 값을 바꿔도 유지됩니다. 로그인 검사에도 이 이름을 사용하므로 실제 계정명과 일치시킵니다.
 
 ```dotenv
-PUBLIC_HOST=logs.example.org
-# HTTPS_PORT=8443
 GRAFANA_ADMIN_USER=monitor-admin
 ```
-
-| 변수 | 필수 여부 | 설정 방법과 적용 범위 |
-|---|---|---|
-| `PUBLIC_HOST` | 필수 | 브라우저와 Alloy가 접근하는 외부 프록시의 호스트 이름입니다. 예시 파일의 `localhost`를 실제 도메인으로 바꾸세요. `https://`, 포트, 경로는 제외합니다. Grafana의 도메인 검사와 공개 URL에 사용합니다. |
-| `HTTPS_PORT` | 선택 | 외부 HTTPS 포트입니다. 443이면 생략합니다. `8443`을 지정하면 Grafana 공개 URL은 `https://logs.example.org:8443/`이 되고 HTTPS 검사도 이 주소를 사용합니다. 프록시의 수신 포트는 별도로 설정해야 하며 Compose는 호스트 포트를 열지 않습니다. |
-| `GRAFANA_ADMIN_USER` | 필수 | Grafana DB를 처음 만들 때 생성할 관리자 로그인 이름입니다. 예시 값은 `monitor-admin`입니다. 기존 계정명은 이 값을 바꿔도 유지됩니다. HTTPS 검사에서도 이 이름으로 로그인하므로 실제 계정명과 일치시킵니다. |
 
 필수 변수에 빈 값을 넣거나 값을 제공하지 않으면 [Compose 설정](compose.yaml) 검사가 실패합니다. [셸에 내보낸 변수가 `.env`보다 우선](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)하므로 배포 전에 최종 값을 확인하세요. `GF_*` 변수는 Compose가 설정합니다.
 
@@ -143,7 +141,7 @@ docker compose logs --tail=100 loki grafana
 ./scripts/smoke-test.sh
 ```
 
-기본 검사는 두 컨테이너가 정상인지, 호스트에 포트를 게시하지 않았는지, Grafana가 `app-services`에서 Loki에 연결되는지 확인합니다. `./scripts/smoke-test.sh --recreate`는 두 컨테이너를 재생성하고 연결을 다시 확인합니다. 서비스가 일시 중단되므로 정비 시간에만 실행하세요.
+기본 검사는 두 컨테이너의 상태를 확인하고 Grafana만 서버의 `127.0.0.1:16998`에 포트를 게시하도록 설정했는지 검사합니다. 이어서 서버에서 Grafana로, Grafana에서 Loki로 요청을 보냅니다. `./scripts/smoke-test.sh --recreate`는 두 컨테이너를 재생성하고 연결을 다시 확인합니다. 서비스가 일시 중단되므로 정비 시간에만 실행하세요.
 
 두 서비스는 `unless-stopped`로 재시작합니다. Loki는 `/ready`, Grafana는 `/api/health`의 DB 상태를 검사합니다. Docker는 실행 중인 프로세스가 `unhealthy`로 표시되는 것만으로 재시작하지 않습니다.
 
@@ -151,9 +149,10 @@ Grafana 13.4.1과 Loki 3.7.11을 사용합니다. `local/loki-with-probe:3.7.11`
 
 ### 외부 HTTPS 검증
 
-외부 프록시를 설정한 후 중앙 서버에서 curl로 외부 도메인에 접근할 수 있는지 확인합니다. [검증 스크립트](scripts/smoke-test.sh)는 Compose에서 공개 URL과 관리자 이름을 읽습니다. 아래 네 변수는 실행하는 셸에서 전달하세요. 스크립트가 `.env`에서 직접 읽지 않습니다.
+외부 프록시를 설정한 후 중앙 서버에서 실행합니다. [검증 스크립트](scripts/smoke-test.sh)는 Alloy와 같은 HTTPS 주소로 로그를 보내고 `http://localhost:16998`에서 Grafana에 로그인해 조회합니다. 아래 변수는 실행하는 셸에서 전달하세요.
 
 ```sh
+export LOKI_PUSH_URL=https://logs.example.org/loki/api/v1/push
 PUSH_PASSWORD_FILE=/path/to/push-password ./scripts/smoke-test.sh
 
 # 수집 계정명, 사설 CA, 현재 관리자 비밀번호 파일을 함께 지정하는 예
@@ -164,7 +163,8 @@ PUSH_USER=log-writer PUSH_PASSWORD_FILE=/path/to/push-password \
 
 | 셸 변수 | 생략 시 | 지정할 값 |
 |---|---|---|
-| `PUSH_PASSWORD_FILE` | HTTPS 검사 생략 | 외부 프록시의 **수집 계정** 비밀번호를 담은 파일 경로입니다. 이 값을 지정해야 아래 세 변수도 사용합니다. |
+| `PUSH_PASSWORD_FILE` | HTTPS 검사 생략 | 외부 프록시의 **수집 계정** 비밀번호를 담은 파일 경로입니다. |
+| `LOKI_PUSH_URL` | HTTPS 검사 시 필수 | 앱 서버의 Alloy에서 사용하는 전체 전송 주소입니다. 끝에 `/loki/api/v1/push`를 포함합니다. |
 | `PUSH_USER` | `log-writer` | 프록시에서 발급한 수집 전용 Basic 인증 사용자 이름입니다. Alloy가 쓰는 계정으로 검사할 수 있습니다. |
 | `SMOKE_CA_FILE` | 시스템 신뢰 저장소 사용 | 프록시가 사설 인증서를 사용하면 해당 인증서를 검증할 CA 인증서 파일 경로를 지정합니다. |
 | `GRAFANA_PASSWORD_FILE` | `secrets/grafana_admin_password` | Grafana의 `GRAFANA_ADMIN_USER` 계정으로 로그인할 때 사용할 **현재 비밀번호** 파일 경로입니다. |
@@ -177,6 +177,7 @@ HTTPS 검사에 `--recreate`를 함께 사용하면 컨테이너 교체 후 기�
 
 | 증상 | 먼저 확인할 항목 |
 |---|---|
+| `localhost:16998` 접속 실패 | 서버에서 `docker compose port grafana 3000`이 `127.0.0.1:16998`을 출력하는지, PC에서 SSH 터널이 실행 중인지 확인합니다. |
 | TLS 검증 실패 | 외부 프록시의 DNS 이름·포트, 인증서 SAN 및 만료일, 중간 인증서, 클라이언트 CA |
 | 전송 `401`, `403`, `405` | 외부 프록시의 Basic 인증, 정확한 push 주소, POST 메서드 |
 | 전송 `400`, `413`, `429` | 네 라벨, 시각과 본문 형식, 외부 프록시 요청 크기 제한, Loki 수집 한도와 재시도 |
