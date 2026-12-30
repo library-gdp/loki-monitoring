@@ -6,7 +6,7 @@
 
 ## 시작하기
 
-Compose는 **Grafana와 Loki 두 서비스**를 외부 Docker 네트워크 `app-services`에 연결합니다. Grafana는 서버의 `127.0.0.1:16998`에만 포트를 게시하고, Loki는 호스트에 포트를 게시하지 않습니다. 사용자는 SSH 터널로 Grafana에 접속하고, 앱 서버는 외부 프록시에 HTTPS로 로그를 전송합니다.
+Compose는 **Grafana와 Loki 두 서비스**를 외부 Docker 네트워크 `app-services`에 연결합니다. 두 서비스는 서버의 루프백에만 포트를 게시합니다. Grafana는 `127.0.0.1:16998`, Loki는 `127.0.0.1:38427`을 사용합니다. 사용자는 SSH 터널로 Grafana에 접속하고, 앱 서버는 외부 프록시에 HTTPS로 로그를 전송합니다.
 
 Docker Engine, Compose 플러그인(`docker compose up --wait` 지원), Bash, OpenSSL, curl, jq가 필요합니다. 처음 설치할 때 중앙 서버의 저장소 루트에서 실행합니다.
 
@@ -28,7 +28,7 @@ docker compose ps
 ./scripts/smoke-test.sh
 ```
 
-기존 설치에서는 `.env`와 `secrets/`를 유지합니다. 이전 버전의 `PUBLIC_HOST`와 `HTTPS_PORT`는 더 이상 사용하지 않습니다. 외부 프록시에서 Grafana로 전달하던 규칙을 제거하고 중앙 서버에서 `docker compose up -d --wait grafana`로 포트 설정을 적용하세요.
+기존 설치에서는 `.env`와 `secrets/`를 유지합니다. 이전 버전의 `PUBLIC_HOST`와 `HTTPS_PORT`는 더 이상 사용하지 않습니다. 외부 프록시에서 Grafana로 전달하던 규칙을 제거하고 중앙 서버에서 `docker compose up -d --wait`로 포트 설정을 적용하세요. Loki 포트만 변경할 때는 `docker compose up -d --wait loki`를 실행합니다.
 
 중지할 때는 `docker compose down`을 사용합니다. 외부 네트워크는 유지됩니다. **`down -v`는 로그와 Grafana DB가 든 볼륨까지 삭제합니다.**
 
@@ -56,6 +56,7 @@ flowchart LR
         P -->|"수집 전용"| L
     end
     H --> G
+    S["서버 · 127.0.0.1:38427"] --> L
     L --> D[("loki-data")]
     G --> F[("grafana-data")]
 ```
@@ -67,7 +68,7 @@ flowchart LR
 | `POST /loki/api/v1/push` | 수집 전용 Basic 인증을 확인하고 `http://loki:3100/loki/api/v1/push`로 전달합니다. `Content-Type`과 `Content-Encoding`을 유지하고 인증 정보, 쿠키, 테넌트 헤더를 제거합니다. |
 | 그 외 요청 | 다른 메서드, Loki 조회 및 관리 API, Grafana 화면과 API를 모두 차단합니다. |
 
-Grafana의 기본 데이터 소스 `shared-loki`는 `http://loki:3100`에 직접 연결합니다. **루프백 바인딩은 같은 Docker 네트워크 안의 접근을 제한하지 않습니다.** `app-services`에 연결된 컨테이너는 `grafana:3000`에 접속할 수 있고, [단일 테넌트 구성](https://grafana.com/docs/loki/latest/operations/authentication/)(`auth_enabled: false`)인 Loki에 인증 없이 로그를 읽고 쓸 수 있습니다. 이 네트워크에 연결된 서비스를 확인하세요.
+Grafana의 기본 데이터 소스 `shared-loki`는 `http://loki:3100`에 직접 연결합니다. **Loki에 직접 접속하면 인증 없이 로그를 읽고 쓸 수 있습니다.** 현재 [단일 테넌트 구성](https://grafana.com/docs/loki/latest/operations/authentication/)(`auth_enabled: false`)에서는 서버의 로컬 프로세스가 `http://127.0.0.1:38427`로, `app-services`의 컨테이너가 `http://loki:3100`으로 접근할 수 있습니다. 이 네트워크의 컨테이너는 `grafana:3000`에도 접속할 수 있습니다.
 
 Grafana는 익명 조회, 공개 가입, Basic 인증을 끕니다. 조회자는 **Viewer** 계정으로 초대합니다. 프로젝트 필터로 접근 권한을 제한할 수 없으므로 조회자는 모든 프로젝트의 로그를 볼 수 있고 수집 계정은 다른 프로젝트명으로도 전송할 수 있습니다.
 
@@ -141,7 +142,7 @@ docker compose logs --tail=100 loki grafana
 ./scripts/smoke-test.sh
 ```
 
-기본 검사는 두 컨테이너의 상태를 확인하고 Grafana만 서버의 `127.0.0.1:16998`에 포트를 게시하도록 설정했는지 검사합니다. 이어서 서버에서 Grafana로, Grafana에서 Loki로 요청을 보냅니다. `./scripts/smoke-test.sh --recreate`는 두 컨테이너를 재생성하고 연결을 다시 확인합니다. 서비스가 일시 중단되므로 정비 시간에만 실행하세요.
+기본 검사는 두 컨테이너의 상태와 루프백 포트 바인딩을 확인합니다. 서버에서 Grafana의 `/api/health`와 Loki의 `http://127.0.0.1:38427/ready`를 호출하고, Grafana 컨테이너에서도 `http://loki:3100/ready`에 접속합니다. `./scripts/smoke-test.sh --recreate`는 두 컨테이너를 재생성하고 연결을 다시 확인합니다. 서비스가 일시 중단되므로 정비 시간에만 실행하세요.
 
 두 서비스는 `unless-stopped`로 재시작합니다. Loki는 `/ready`, Grafana는 `/api/health`의 DB 상태를 검사합니다. Docker는 실행 중인 프로세스가 `unhealthy`로 표시되는 것만으로 재시작하지 않습니다.
 

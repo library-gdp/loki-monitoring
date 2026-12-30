@@ -14,14 +14,19 @@ docker compose config --quiet
 config=$(docker compose config --format json)
 grafana_port=16998
 grafana="http://localhost:$grafana_port"
-jq -e --arg grafana "$grafana" --arg port "$grafana_port" '(.services | keys) == ["grafana", "loki"] and
+loki_port=38427
+loki="http://127.0.0.1:$loki_port"
+jq -e --arg grafana "$grafana" --arg grafana_port "$grafana_port" --arg loki_port "$loki_port" '
+  def loopback($host_port; $container_port):
+    .ports | length == 1 and
+    (.[0] | .host_ip == "127.0.0.1" and .published == $host_port and .target == $container_port and .protocol == "tcp");
+  (.services | keys) == ["grafana", "loki"] and
   .networks["app-services"].external and .networks["app-services"].name == "app-services" and
   all(.services[]; .networks | has("app-services")) and
-  (.services.loki.ports | length) == 0 and
+  (.services.loki | loopback($loki_port; 3100)) and
   .services.grafana.environment.GF_SERVER_ROOT_URL == ($grafana + "/") and
-  (.services.grafana.ports | length == 1 and
-    (.[0] | .host_ip == "127.0.0.1" and .published == $port and .target == 3000 and .protocol == "tcp"))' \
-  <<<"$config" >/dev/null || fail "Expected app-services with only Grafana published on 127.0.0.1:$grafana_port"
+  (.services.grafana | loopback($grafana_port; 3000))' \
+  <<<"$config" >/dev/null || fail "Expected app-services with Grafana at $grafana and Loki at $loki on loopback only"
 
 healthy() {
   local service id
@@ -31,7 +36,10 @@ healthy() {
       (.NetworkSettings.Networks | has("app-services"))' >/dev/null ||
       fail "$service is not healthy on app-services"
   done
+  [[ $(docker compose port loki 3100) == "127.0.0.1:$loki_port" ]] || fail 'Loki loopback binding'
   [[ $(docker compose port grafana 3000) == "127.0.0.1:$grafana_port" ]] || fail 'Grafana loopback binding'
+  curl -q --noproxy '*' -fsS --max-time 10 -o /dev/null "$loki/ready" ||
+    fail "Cannot reach Loki at $loki"
   curl -q --noproxy '*' -fsS --max-time 10 "$grafana/api/health" | jq -e '.database == "ok"' >/dev/null ||
     fail "Cannot reach Grafana at $grafana"
   docker compose exec -T grafana wget -qO /dev/null http://loki:3100/ready ||
@@ -51,6 +59,7 @@ recreate() {
 }
 
 healthy
+echo "PASS  $loki/ready"
 echo "PASS  $grafana → Grafana → Loki on app-services"
 
 if [[ -z "${PUSH_PASSWORD_FILE:-}" ]]; then
